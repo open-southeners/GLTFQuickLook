@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-*"
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Determine version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+
+    steps:
+      - name: Determine version
+        id: version
+        shell: bash
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          echo "tag=${REF_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version=${REF_NAME}" >> "$GITHUB_OUTPUT"
+          # A version with a hyphen (e.g. 1.2.3-beta.1) is a prerelease.
+          if [[ "${REF_NAME}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Fails if the tag doesn't match the project's MARKETING_VERSION, or if a signing or
+  # notarization secret is missing.
+  build:
+    name: Build
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+  release:
+    name: Create GitHub Release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+
+      # The notes are the annotated tag's message (`git tag -a 1.1.0`), as the
+      # announcement reads them too.
+      - name: Read release notes from the tag
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [[ "$(git cat-file -t "${TAG}")" != "tag" ]]; then
+            echo "::warning::${TAG} isn't an annotated tag, so the release has no notes."
+          fi
+          git tag -l --format='%(contents:body)' "${TAG}" > release-notes.md
+          if [[ ! -s release-notes.md ]]; then
+            git tag -l --format='%(contents)' "${TAG}" > release-notes.md
+          fi
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          name: ${{ needs.version.outputs.tag }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
+          make_latest: ${{ needs.version.outputs.prerelease == 'false' }}
+          files: GLTFQuickLook-${{ needs.version.outputs.version }}.dmg
+          fail_on_unmatched_files: true
+
+  # The tap's own updater bumps the cask's version and checksum in a pull request;
+  # it runs on a schedule, and this starts it at once. HOMEBREW_TAP_TOKEN: a
+  # fine-grained token for open-southeners/homebrew-tap with Contents read and write.
+  homebrew:
+    name: Update Homebrew cask
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask the tap to update gltfquicklook
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN isn't set; the tap's scheduled update will pick up this release."
+            exit 0
+          fi
+          gh api repos/open-southeners/homebrew-tap/dispatches \
+            -f event_type=package-released \
+            -f 'client_payload[package]=gltfquicklook'
+
+  announce:
+    needs: release
+    if: ${{ !contains(github.ref_name, '-') }}
+    permissions:
+      contents: read
+    uses: Pepebits/release-announce/.github/workflows/announce.yml@6cc37df053991768501f24cb215bca7a85805437 # v1
+    with:
+      tag: ${{ github.ref_name }}
+      notes_source: tag
+      banner_url: https://opensoutheners.com/gh_card/{repo}
+      install_title: 🍺 Homebrew
+      install_command: brew install --cask open-southeners/tap/gltfquicklook
+      buttons: >-
+        [{"text": "📝 Notes", "url": "{repo_url}/releases/tag/{tag}"},
+         {"text": "⬇️ Download", "url": "{repo_url}/releases/download/{tag}/GLTFQuickLook-{version}.dmg"}]
+    secrets:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
