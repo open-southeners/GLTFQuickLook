@@ -28,9 +28,7 @@ on:
         required: false
       APPLE_CERTIFICATE_PASSWORD:
         required: false
-      APPLE_ID:
-        required: false
-      APPLE_PASSWORD:
+      APPLE_NOTARY_KEY_BASE64:
         required: false
       APPLE_TEAM_ID:
         required: false
@@ -157,17 +155,18 @@ jobs:
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
           missing=()
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_TEAM_ID APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
             [[ -n "${!name}" ]] || missing+=("${name}")
           done
           if (( ${#missing[@]} )); then
-            echo "::error::Release builds sign and notarize, and these secrets are missing: ${missing[*]}"
+            echo "::error::Release builds sign and notarize, and these secrets or variables are missing: ${missing[*]}"
             exit 1
           fi
           KEYCHAIN="${RUNNER_TEMP}/signing.keychain-db"
@@ -190,8 +189,9 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail

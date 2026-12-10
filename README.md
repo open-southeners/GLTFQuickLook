@@ -109,7 +109,7 @@ To publish a release:
 
 The release workflow refuses a tag that doesn't match `MARKETING_VERSION`, signs the app and its extensions with the Developer ID certificate, notarizes and staples `GLTFQuickLook-<version>.dmg`, attaches it to a GitHub release and asks the Homebrew tap to update the cask. A tag with a suffix such as `1.1.0-beta.1` is published as a prerelease and leaves the cask alone.
 
-It needs the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password for notarization) and `APPLE_TEAM_ID` secrets. `make release` still builds a notarized `dist/GLTFQuickLook.dmg` locally (`make notarize-setup` prints the one-time credential setup).
+It needs the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID` and `APPLE_NOTARY_KEY_BASE64` secrets and the `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` variables (an App Store Connect API key for notarization). `make release` still builds a notarized `dist/GLTFQuickLook.dmg` locally (`make notarize-setup` prints the one-time credential setup).
 
 ## Credits
 

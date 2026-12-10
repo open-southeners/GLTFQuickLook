@@ -13,7 +13,9 @@
 #                     "-" signs ad hoc, to check the script locally (needs SKIP_NOTARIZE=1).
 #   SIGN_KEYCHAIN     Keychain holding it (CI uses a temporary one); optional.
 #   Notarization credentials, one of:
-#     APPLE_ID + APPLE_PASSWORD + APPLE_TEAM_ID   Apple ID with an app-specific password (CI)
+#     APPLE_NOTARY_KEY_BASE64 + APPLE_NOTARY_KEY_ID + APPLE_NOTARY_ISSUER_ID
+#                       an App Store Connect API key: the base64 of its .p8 file,
+#                       its key ID and its issuer ID (CI)
 #     NOTARY_PROFILE                              a `notarytool store-credentials` profile
 #   SKIP_NOTARIZE=1   Only sign and build the disk image (for checking locally).
 set -euo pipefail
@@ -92,12 +94,15 @@ if [[ "${SKIP_NOTARIZE:-}" == "1" ]]; then
   exit 0
 fi
 
-if [[ -n "${APPLE_ID:-}" ]]; then
-  credentials=(--apple-id "${APPLE_ID}" --password "${APPLE_PASSWORD:?}" --team-id "${APPLE_TEAM_ID:?}")
+if [[ -n "${APPLE_NOTARY_KEY_BASE64:-}" ]]; then
+  KEY_DIR="$(mktemp -d)"
+  trap 'rm -rf "${STAGING}" "${KEY_DIR}"' EXIT
+  (umask 077 && printf '%s' "${APPLE_NOTARY_KEY_BASE64}" | base64 --decode > "${KEY_DIR}/AuthKey.p8")
+  credentials=(--key "${KEY_DIR}/AuthKey.p8" --key-id "${APPLE_NOTARY_KEY_ID:?}" --issuer "${APPLE_NOTARY_ISSUER_ID:?}")
 elif [[ -n "${NOTARY_PROFILE:-}" ]]; then
   credentials=(--keychain-profile "${NOTARY_PROFILE}")
 else
-  echo "error: set APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID or NOTARY_PROFILE to notarize" >&2
+  echo "error: set APPLE_NOTARY_KEY_BASE64/APPLE_NOTARY_KEY_ID/APPLE_NOTARY_ISSUER_ID or NOTARY_PROFILE to notarize" >&2
   exit 1
 fi
 
@@ -120,7 +125,7 @@ spctl --assess --type open --context context:primary-signature --verbose=2 "${DM
 # Gatekeeper's verdict on the app as users get it, from the mounted image.
 MOUNT="$(mktemp -d)"
 hdiutil attach -nobrowse -readonly -mountpoint "${MOUNT}" "${DMG}" > /dev/null
-trap 'hdiutil detach "${MOUNT}" -quiet || true; rm -rf "${STAGING}"' EXIT
+trap 'hdiutil detach "${MOUNT}" -quiet || true; rm -rf "${STAGING}" "${KEY_DIR:-}"' EXIT
 spctl --assess --type execute --verbose=2 "${MOUNT}/$(basename "${APP}")"
 
 echo "Signed and notarized: ${DMG}"
