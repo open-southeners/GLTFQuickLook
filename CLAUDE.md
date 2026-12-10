@@ -81,3 +81,7 @@ Forgetting any one of these produces "No such module" at compile time even thoug
 - Preview extension: `jp.0spec.GLTFQuickLook.PreviewExtension`
 - Thumbnail extension: `jp.0spec.GLTFQuickLook.ThumbnailExtension`
 - `DEVELOPMENT_TEAM = 6ZKL3ZKFLP`, automatic signing, hardened runtime on. Debug uses `Apple Development`, Release uses `Developer ID Application` (for notarization-ready distribution).
+
+## Versioning and releases
+
+`MARKETING_VERSION` (project-level build settings, Debug and Release) is the only source of the version; the three `Info.plist` files read it. A pushed tag `X.Y.Z` (annotated; its message is the release notes) runs `.github/workflows/release.yml`, which fails unless the tag matches `MARKETING_VERSION`, then calls `build.yml` to build ad hoc and run `scripts/sign-and-notarize.sh`: it signs GLTFKit2, each `.appex` with its own entitlements and then the app (Developer ID, hardened runtime), builds `GLTFQuickLook-X.Y.Z.dmg`, signs, notarizes and staples it. A new extension must be added to that script's entitlements list or the release fails.

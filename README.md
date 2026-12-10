@@ -33,7 +33,7 @@ After installation, launch **GLTFQuickLook** once. macOS registers the embedded 
 
 ### Manual
 
-1. Download the latest **`GLTFQuickLook.dmg`** from the [Open Southeners releases page](https://github.com/open-southeners/GLTFQuickLook/releases/latest).
+1. Download the latest **`GLTFQuickLook-<version>.dmg`** from the [Open Southeners releases page](https://github.com/open-southeners/GLTFQuickLook/releases/latest).
 2. Open the DMG and drag **GLTFQuickLook.app** into the **Applications** folder.
 3. Launch **GLTFQuickLook** once. macOS registers the embedded Quick Look extensions on first launch — after that you can quit the app, it does not need to keep running.
 4. In Finder, select a `.glb` or `.gltf` file and press **Space**. You should see an interactive 3D preview (drag to orbit, scroll to zoom).
@@ -93,16 +93,23 @@ Both extensions share the same loading pipeline: `GLTFAsset.load(...)` → `GLTF
 
 See `CLAUDE.md` for additional architectural notes intended for AI coding assistants.
 
-## Distribution (maintainers)
+## Releasing
 
-Notarized DMGs are produced from the same Makefile:
+Releases are built by GitHub Actions. Every push and pull request builds a universal (Apple Silicon + Intel) app and an ad-hoc signed DMG, kept as the run's artifact.
 
-```sh
-make notarize-setup   # one-time: prints the credential storage command
-make release          # archive → export → DMG → notarize → staple
-```
+To publish a release:
 
-`make release` produces `dist/GLTFQuickLook.dmg` ready to attach to a GitHub release. See [`Makefile`](Makefile) for the full pipeline and overridable variables (`NOTARY_PROFILE`, `CONFIG`, etc.).
+1. Set `MARKETING_VERSION` in the Xcode project (project-level build settings, Debug and Release) to the new version, e.g. `1.1.0`. The app and both extensions read their version from it.
+2. Commit, then push an annotated tag with that exact version (no `v` prefix); its message becomes the release notes:
+
+   ```sh
+   git tag -a 1.1.0 -m "What changed in this release"
+   git push origin 1.1.0
+   ```
+
+The release workflow refuses a tag that doesn't match `MARKETING_VERSION`, signs the app and its extensions with the Developer ID certificate, notarizes and staples `GLTFQuickLook-<version>.dmg`, attaches it to a GitHub release and asks the Homebrew tap to update the cask. A tag with a suffix such as `1.1.0-beta.1` is published as a prerelease and leaves the cask alone.
+
+It needs the `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID` and `APPLE_NOTARY_KEY_BASE64` secrets and the `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID` variables (an App Store Connect API key for notarization). `make release` still builds a notarized `dist/GLTFQuickLook.dmg` locally (`make notarize-setup` prints the one-time credential setup).
 
 ## Credits
 

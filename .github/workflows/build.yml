@@ -1,0 +1,227 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  pull_request:
+    paths-ignore:
+      - "**.md"
+  # Run by hand with the current MARKETING_VERSION to check signing and notarization
+  # without publishing a release; the notarized disk image is kept as the run's artifact.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build as a release (signed and notarized); blank for a plain build
+        type: string
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+        default: ""
+    secrets:
+      APPLE_CERTIFICATE:
+        required: false
+      APPLE_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_NOTARY_KEY_BASE64:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+    outputs:
+      artifact-name:
+        value: ${{ jobs.build.outputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: macos-26
+
+    env:
+      # Fixed, cacheable build locations; only the pinned package versions (no network
+      # resolution); no index store, which nothing in CI reads. The Release build is
+      # universal (arm64 and x86_64), GLTFKit2 included. Xcode builds it ad hoc: release
+      # builds are signed with Developer ID afterwards by scripts/sign-and-notarize.sh.
+      XCODEBUILD_FLAGS: >-
+        -project GLTFQuickLook.xcodeproj
+        -derivedDataPath build/DerivedData
+        -clonedSourcePackagesDirPath build/SourcePackages
+        -disableAutomaticPackageResolution
+        COMPILER_INDEX_STORE_ENABLE=NO
+        CODE_SIGN_IDENTITY=-
+        CODE_SIGN_STYLE=Manual
+        DEVELOPMENT_TEAM=
+
+    outputs:
+      artifact-name: ${{ steps.package.outputs.artifact-name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # MARKETING_VERSION in the Xcode project is the single source of the app's version
+      # (the app and both extensions read it), so every CI build reports it. A release tag
+      # must match it (ignoring any prerelease suffix such as -beta.1).
+      - name: Check app version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSIONS="$(sed -nE 's/^[[:space:]]*MARKETING_VERSION = "?([^";]+)"?;$/\1/p' GLTFQuickLook.xcodeproj/project.pbxproj | sort -u)"
+          if [[ -z "${VERSIONS}" ]]; then
+            echo "::error::MARKETING_VERSION not found in GLTFQuickLook.xcodeproj/project.pbxproj"
+            exit 1
+          fi
+          if [[ "$(wc -l <<<"${VERSIONS}")" -ne 1 ]]; then
+            echo "::error::The Xcode project sets different MARKETING_VERSION values: $(tr '\n' ' ' <<<"${VERSIONS}")"
+            exit 1
+          fi
+          APP_VERSION="${VERSIONS}"
+          echo "App version: ${APP_VERSION}"
+          if [[ -n "${VERSION}" && "${VERSION%%-*}" != "${APP_VERSION}" ]]; then
+            echo "::error::Tag ${VERSION} does not match MARKETING_VERSION ${APP_VERSION} in the Xcode project. Bump it before tagging."
+            exit 1
+          fi
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '26'
+
+      # DerivedData and the package checkouts live at fixed paths inside the workspace, so
+      # a cached copy is valid on the next run: only the app's own sources rebuild. The key
+      # changes with Xcode and with the pinned GLTFKit2 revision; within one, the newest
+      # cache from main is restored and every main build saves a fresh one.
+      - name: Compute cache key
+        id: cache-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE="$(xcodebuild -version | tr '\n' ' ' | shasum | cut -c1-12)"
+          echo "prefix=xcode-${RUNNER_OS}-${RUNNER_ARCH}-${XCODE}-${{ hashFiles('GLTFQuickLook.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore build cache
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/DerivedData
+            build/SourcePackages
+          key: ${{ steps.cache-key.outputs.prefix }}-${{ github.sha }}
+          restore-keys: |
+            ${{ steps.cache-key.outputs.prefix }}-
+
+      # A plain Release build rather than `xcodebuild archive`: it yields the same app
+      # (stripped the same way), but reuses the cached build where archive starts over.
+      - name: Build Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # XCODEBUILD_FLAGS is split into arguments on purpose
+          xcodebuild \
+            -scheme GLTFQuickLook \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            ${XCODEBUILD_FLAGS} \
+            DEPLOYMENT_POSTPROCESSING=YES \
+            build
+          # Sign and package a copy, so the cached build folder is left as Xcode made it.
+          rm -rf build/GLTFQuickLook.app
+          ditto build/DerivedData/Build/Products/Release/GLTFQuickLook.app build/GLTFQuickLook.app
+          echo "Architectures: $(lipo -archs build/GLTFQuickLook.app/Contents/MacOS/GLTFQuickLook)"
+
+      - name: Save build cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/DerivedData
+            build/SourcePackages
+          key: ${{ steps.cache-key.outputs.prefix }}-${{ github.sha }}
+
+      # Release builds are signed with Developer ID, notarized and stapled, so Gatekeeper
+      # opens them without a warning. Branch and pull request builds stay ad-hoc signed.
+      - name: Import signing certificate
+        if: inputs.version != ''
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_TEAM_ID APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID; do
+            [[ -n "${!name}" ]] || missing+=("${name}")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Release builds sign and notarize, and these secrets or variables are missing: ${missing[*]}"
+            exit 1
+          fi
+          KEYCHAIN="${RUNNER_TEMP}/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN}"
+          security unlock-keychain -p "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}"
+          echo "${APPLE_CERTIFICATE}" | base64 --decode > "${RUNNER_TEMP}/developer-id.p12"
+          security import "${RUNNER_TEMP}/developer-id.p12" -k "${KEYCHAIN}" -P "${APPLE_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+          rm -f "${RUNNER_TEMP}/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASSWORD}" "${KEYCHAIN}" > /dev/null
+          # shellcheck disable=SC2046 # one argument per keychain already listed
+          security list-keychains -d user -s "${KEYCHAIN}" $(security list-keychains -d user | tr -d '"')
+          echo "SIGN_KEYCHAIN=${KEYCHAIN}" >> "$GITHUB_ENV"
+
+      # Plain builds go through the same script, signed ad hoc and not notarized, so every
+      # pull request checks the signing order and the disk image layout too.
+      - name: Package .app into dmg
+        id: package
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ vars.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ vars.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          APP_PATH="build/GLTFQuickLook.app"
+          if [ ! -d "${APP_PATH}" ]; then
+            echo "::error::Built app not found at ${APP_PATH}"
+            exit 1
+          fi
+          DMG_NAME="GLTFQuickLook${VERSION:+-${VERSION}}.dmg"
+          if [[ -n "${VERSION}" ]]; then
+            scripts/sign-and-notarize.sh "${APP_PATH}" "${DMG_NAME}"
+          else
+            SIGN_IDENTITY=- SKIP_NOTARIZE=1 scripts/sign-and-notarize.sh "${APP_PATH}" "${DMG_NAME}"
+          fi
+          ARTIFACT_NAME="GLTFQuickLook-dmg${VERSION:+-${VERSION}}"
+          echo "dmg-name=${DMG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact-name=${ARTIFACT_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Remove signing keychain
+        if: always() && inputs.version != ''
+        shell: bash
+        run: |
+          rm -f "${RUNNER_TEMP}/developer-id.p12"
+          if [[ -n "${SIGN_KEYCHAIN:-}" ]]; then
+            security delete-keychain "${SIGN_KEYCHAIN}" || true
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.artifact-name }}
+          path: ${{ steps.package.outputs.dmg-name }}
+          if-no-files-found: error
